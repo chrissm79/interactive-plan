@@ -1,0 +1,115 @@
+{/* ====== AUTHOR YOUR PLAN MDX BELOW ====== */}
+{/* This file is PURE MDX. The shell (references/shell-plan.html), served by the */}
+{/* Bun server, fetches it via ?file= and renders it. Compose ONLY from the */}
+{/* components in references/components.md — no raw HTML, no Tailwind classes. */}
+{/* Comments use the curly-brace-slash-star form (like these), NOT HTML comments. */}
+{/* The sidebar NAV is auto-derived from the ids you choose on PlanHeader/H2/ */}
+{/* Phase/Task — there is no NAV array to maintain. See SKILL.md for the footguns. */}
+
+<PlanHeader
+  title="Example feature"
+  date="January 1, 2026"
+  status="Planned"
+  repo="apps/example"
+  goal="A one-sentence statement of the user-facing outcome this plan delivers, written so a reader knows what 'done' means without reading further."
+  stats={[
+    { n: "1", label: "phase" },
+    { n: "1", label: "task" },
+    { n: "TDD", label: "red to green" },
+    { n: "N/A", label: "scope note" },
+  ]}
+/>
+
+> **For agentic workers:** implement this plan task-by-task. Steps use checkbox-style toggles; check each off as you complete it.
+
+<SectionNote>
+A short framing paragraph: what this plan is, the shape of the work, and why it is organized into the phases below. Keep it to a few sentences.
+</SectionNote>
+
+{/* OPTIONAL — interactive questions. Strive for ZERO; only ask when a wrong */}
+{/* default would change the work. Uncomment, edit, view it, then poll        */}
+{/* scripts/await-answers.sh "$OUT" for the reader's submission (see SKILL.md). */}
+{/*
+<Questions intro="A few choices would change the plan — pick one (or write your own), then Submit.">
+  <Question
+    id="owner-field"
+    prompt="How should records carry their owner?"
+    recommended="reuse"
+    options={[
+      { value: "reuse", label: "Reuse familyMemberId", detail: "Matches conditionSchema; null = primary user." },
+      { value: "new", label: "New ownerId column", detail: "Distinct from conditions; fragments the vocabulary." },
+    ]}
+  />
+</Questions>
+*/}
+
+<H2 id="constraints">Global constraints</H2>
+
+<ConstraintList items={[
+  { k: "Typecheck", v: "Run the project type-checker after each task; it must stay clean." },
+  { k: "Test runner", v: "Tests live beside the code and run via the project test command." },
+]} />
+
+<H2 id="file-map">File map</H2>
+
+<FileMap groups={[
+  { title: "New — core logic", dir: "apps/example/lib/", files: [
+    { p: "example.ts", k: "create", n: "The pure module this plan introduces." },
+    { p: "example.test.ts", k: "test", n: "Unit tests pinning the behaviour." },
+  ]},
+  { title: "Modified — wiring", dir: "apps/example/", files: [
+    { p: "index.ts", k: "modify", n: "Export the new module." },
+  ]},
+]} />
+
+<H2 id="phases">Phase progress</H2>
+
+<PhaseOverview phases={[
+  { id: "phase-1", n: "1", title: "Core logic", note: "pure · fully unit-tested", tasks: 1 },
+]} />
+
+<Phase id="phase-1" n="1" title="Core logic" note="pure · fully unit-tested" count="Task 1">
+
+<Task id="task-1" n="1" title="Add the example module"
+  files={[
+    { p: "apps/example/lib/example.ts", k: "create" },
+    { p: "apps/example/lib/example.test.ts", k: "test" },
+  ]}
+  produces="add(a, b): number — the single entry point later tasks build on."
+  consumes="nothing.">
+
+<Decision title="Why one pure module">
+Keeping the logic pure and dependency-free means it is testable in isolation and every later caller depends on one narrow interface instead of re-implementing the rule.
+</Decision>
+
+<Step n="1" label="Write the failing test" kind="test-red">
+
+```ts
+// apps/example/lib/example.test.ts
+import { describe, expect, test } from "bun:test";
+import { add } from "./example";
+
+describe("add", () => {
+  test("sums two numbers", () => {
+    expect(add(2, 3)).toBe(5);
+  });
+});
+```
+
+</Step>
+
+<Step n="2" label="Write the implementation" kind="test-green">
+
+```ts
+// apps/example/lib/example.ts
+export function add(a: number, b: number): number {
+  return a + b;
+}
+```
+
+</Step>
+
+</Task>
+
+</Phase>
+{/* ====== END MDX ====== */}

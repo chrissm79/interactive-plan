@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Implementation plan</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+    <script type="importmap">
+      {
+        "imports": {
+          "react": "https://esm.sh/react@19.0.0",
+          "react-dom": "https://esm.sh/react-dom@19.0.0?deps=react@19.0.0",
+          "react-dom/client": "https://esm.sh/react-dom@19.0.0/client?deps=react@19.0.0",
+          "react/jsx-runtime": "https://esm.sh/react@19.0.0/jsx-runtime",
+          "@mdx-js/mdx": "https://esm.sh/@mdx-js/mdx@3.1.0",
+          "remark-gfm": "https://esm.sh/remark-gfm@4",
+          "htm": "https://esm.sh/htm@3.1.1",
+          "@pierre/diffs/react": "https://esm.sh/@pierre/diffs@1.2.11/react?external=react,react-dom",
+          "diff": "https://esm.sh/diff@8.0.3"
+        }
+      }
+    </script>
+
+    <style>
+      :root {
+        --bg: #0a0b0e;
+        --panel: #111319;
+        --panel-2: #15181f;
+        --border: #232833;
+        --border-soft: #191c23;
+        --ink: #e9ebf0;
+        --ink-2: #b2b8c4;
+        --muted: #6b7280;
+        --accent: #8b7cf6;
+        --accent-2: #a99bff;
+        --accent-soft: rgba(139, 124, 246, 0.13);
+        --green: #34d399;
+        --green-soft: rgba(52, 211, 153, 0.12);
+        --rose: #fb7185;
+        --rose-soft: rgba(251, 113, 133, 0.1);
+        --amber: #fbbf24;
+      }
+      /* GOTCHA: the Tailwind v3 Play CDN can't apply an opacity modifier to an
+         arbitrary CSS-variable color — `border-[var(--accent)]/40` compiles to an
+         invalid `rgb(#8b7cf6 / 0.4)`, the declaration is dropped, and the
+         preflight default (near-white gray-200) shows through. Use the solid
+         `border-[var(--accent)]` instead, or `color-mix(...)` if you truly need
+         partial opacity. Built-in palette colors (amber-500/40) are fine. */
+      html { background: var(--bg); }
+      /* !important so these beat the Tailwind CDN reset, which injects its own
+         code/pre/.font-mono font-family rule AFTER this inline <style>. */
+      body { font-family: "Geist", ui-sans-serif, system-ui, sans-serif !important; }
+      code, pre, .font-mono { font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace !important; }
+      ::selection { background: rgba(139, 124, 246, 0.3); }
+      .accent-fill { background: linear-gradient(155deg, #1d1a36 0%, #4b40c4 130%); }
+      .bm-host svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+      .shiki-wrap .shiki { margin: 0; padding: 16px; overflow: auto; font-size: 12.5px; line-height: 1.65; background: transparent !important; }
+      .shiki-wrap .shiki code { background: none; padding: 0; }
+      *::-webkit-scrollbar { width: 10px; height: 10px; }
+      *::-webkit-scrollbar-thumb { background: #262b35; border-radius: 8px; border: 2px solid var(--bg); }
+      *::-webkit-scrollbar-track { background: transparent; }
+      .card-body { animation: fade 0.18s ease-out; }
+      @keyframes fade { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+      @media (prefers-reduced-motion: reduce) {
+        .card-body { animation: none; }
+        html { scroll-behavior: auto; }
+      }
+      /* Task body is a single full-width vertical stack; steps carry their TDD
+         signal on a "Step N" badge tint instead of a left rail/spine. */
+    </style>
+  </head>
+
+  <body class="bg-[var(--bg)] text-[var(--ink-2)] antialiased">
+    <div id="root">
+      <div class="mx-auto max-w-3xl px-6 py-24 text-[var(--muted)]">Compiling plan…</div>
+    </div>
+
+
+    <!-- ===================================================================== -->
+    <!-- Fixed boilerplate: shell + component registry. Authored once.          -->
+    <!-- ===================================================================== -->
+    <script type="module">
+      import React, { useState, useEffect, useContext, useMemo, createContext } from "react";
+      import { createRoot } from "react-dom/client";
+      import * as runtime from "react/jsx-runtime";
+      import { evaluate } from "@mdx-js/mdx";
+      import remarkGfm from "remark-gfm";
+      import htm from "htm";
+      import { renderMermaidSVG } from "https://esm.sh/beautiful-mermaid@1.1.3";
+      import { createHighlighterCore } from "https://esm.sh/shiki@3/core";
+      import { createOnigurumaEngine } from "https://esm.sh/shiki@3/engine/oniguruma";
+      import { PatchDiff } from "@pierre/diffs/react";
+      import { createTwoFilesPatch } from "diff";
+
+      const html = htm.bind(React.createElement);
+      const root = createRoot(document.getElementById("root"));
+
+      // Scroll-spy suppression window: a sidebar click sets the active item and
+      // smooth-scrolls to it; we briefly mute the scroll-spy so the pass-through
+      // sections don't flicker the highlight on the way down.
+      let navSuppressUntil = 0;
+
+      // ---- diagram + code theming (matches the reference dark palette) ----
+      const DIAGRAM_THEME = {
+        transparent: true,
+        fg: "#c7ccd8",
+        line: "#3a4150",
+        accent: "#8b7cf6",
+        muted: "#737a88",
+        surface: "#171a21",
+        border: "#2b313d",
+        font: "Geist", // bare family name: beautiful-mermaid loads this from Google Fonts (a full stack here yields a malformed, ORB-blocked request)
+        padding: 6,
+        nodeSpacing: 28,
+        layerSpacing: 46,
+      };
+
+      let highlighter;
+      try {
+        highlighter = await createHighlighterCore({
+          themes: [import("https://esm.sh/@shikijs/themes@3/poimandres")],
+          langs: [
+            import("https://esm.sh/@shikijs/langs@3/typescript"),
+            import("https://esm.sh/@shikijs/langs@3/tsx"),
+            import("https://esm.sh/@shikijs/langs@3/bash"),
+            import("https://esm.sh/@shikijs/langs@3/json"),
+            import("https://esm.sh/@shikijs/langs@3/swift"),
+            import("https://esm.sh/@shikijs/langs@3/diff"),
+          ],
+          engine: createOnigurumaEngine(import("https://esm.sh/shiki@3/wasm")),
+        });
+      } catch (e) { console.warn("shiki init failed", e); }
+
+      // ---- shared state (sidebar <-> tasks) -------------------------------
+      const PlanCtx = createContext({ bulk: { action: null, n: 0 } });
+
+      // ---- small pieces ---------------------------------------------------
+      const FILE_KIND = {
+        create: { label: "new", cls: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/25" },
+        modify: { label: "modify", cls: "bg-amber-500/15 text-amber-300 ring-amber-500/25" },
+        test:   { label: "test", cls: "bg-[var(--accent-soft)] text-[var(--accent-2)] ring-[var(--accent)]/25" },
+      };
+      const KindBadge = ({ k }) => {
+        const f = FILE_KIND[k] || FILE_KIND.create;
+        return html`<span class="inline-flex flex-none items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ring-1 ring-inset ${f.cls}">${f.label}</span>`;
+      };
+
+      // step kinds -> "Step N" badge tint (the TDD signal, sans rail).
+      // red = test/run-red · green = passing · indigo = commit · neutral = other.
+      const STEP_KIND = {
+        "test-red":  { fg: "var(--rose)",   bg: "var(--rose-soft)",   bd: "rgba(251,113,133,0.4)" },
+        "run-red":   { fg: "var(--rose)",   bg: "var(--rose-soft)",   bd: "rgba(251,113,133,0.4)" },
+        "test-green":{ fg: "var(--green)",  bg: "var(--green-soft)",  bd: "rgba(52,211,153,0.4)" },
+        "run-green": { fg: "var(--green)",  bg: "var(--green-soft)",  bd: "rgba(52,211,153,0.4)" },
+        "commit":    { fg: "var(--accent-2)", bg: "var(--accent-soft)", bd: "rgba(139,124,246,0.4)" },
+        "default":   { fg: "var(--muted)",  bg: "var(--panel-2)",     bd: "var(--border)" },
+      };
+
+      // ---- code block (Shiki + copy) -------------------------------------
+      const LANG = { typescript: "ts", ts: "ts", tsx: "tsx", javascript: "js", js: "js", bash: "bash", sh: "bash", json: "json", swift: "swift", diff: "diff", text: "text" };
+      const CopyBtn = ({ text }) => {
+        const [done, setDone] = useState(false);
+        return html`<button
+          onClick=${async () => { try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); } catch {} }}
+          class="rounded px-1.5 py-0.5 text-[11px] text-[var(--muted)] transition hover:bg-white/[0.05] hover:text-[var(--ink-2)]">
+          ${done ? "Copied" : "Copy"}</button>`;
+      };
+      const CodeBlock = ({ code, lang }) => {
+        const inner = useMemo(() => {
+          if (!highlighter) return null;
+          try { return highlighter.codeToHtml(code, { lang, theme: "poimandres" }); }
+          catch { try { return highlighter.codeToHtml(code, { lang: "text", theme: "poimandres" }); } catch { return null; } }
+        }, [code, lang]);
+        return html`
+          <div class="my-4 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel-2)]">
+            <div class="flex items-center justify-between border-b border-[var(--border-soft)] px-3 py-1.5">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">${LANG[lang] || lang}</span>
+              <${CopyBtn} text=${code} />
+            </div>
+            ${inner
+              ? html`<div class="shiki-wrap" dangerouslySetInnerHTML=${{ __html: inner }} />`
+              : html`<pre class="m-0 overflow-auto p-4 text-xs text-[var(--ink-2)]">${code}</pre>`}
+          </div>`;
+      };
+      const Pre = ({ children }) => {
+        const child = React.Children.toArray(children)[0];
+        if (!child || !child.props) return html`<pre>${children}</pre>`;
+        const m = /language-(\w+)/.exec(child.props.className || "");
+        const lang = m ? m[1] : "text";
+        let code = child.props.children;
+        code = (typeof code === "string" ? code : Array.isArray(code) ? code.join("") : String(code ?? "")).replace(/\n$/, "");
+        // ```diff fences auto-upgrade to the rich per-token <Diff> renderer; all
+        // other langs stay on Shiki via CodeBlock.
+        if (lang === "diff") return html`<${Diff} bare=${code} />`;
+        return html`<${CodeBlock} code=${code} lang=${lang} />`;
+      };
+
+      // ---- rich diffs (@pierre/diffs, per-token syntax highlighting) ------
+      // The lib renders into a self-styling <diffs-container> shadow DOM; host
+      // CSS can't reach inside, so the theme is set via the `theme` option only.
+      const withTrailingNL = (s) => (s == null ? "" : /\n$/.test(s) ? s : s + "\n");
+      // A real unified patch already has ---/+++/@@ headers.
+      const LOOKS_LIKE_PATCH = /(^|\n)(---\s|\+\+\+\s|@@ )/;
+      // Turn a bare ```diff block (unprefixed context lines, +/- edits, no
+      // headers) into a well-formed single-hunk unified patch. Every body line
+      // gets a prefix; a blank line becomes a single space (an empty string
+      // throws parseLineType: Invalid firstChar inside the lib).
+      const normalizeBareDiff = (text, file) => {
+        const name = file || "change";
+        if (LOOKS_LIKE_PATCH.test(text)) return text;
+        const lines = text.replace(/\n$/, "").split("\n");
+        let oldC = 0, newC = 0;
+        const body = lines.map((ln) => {
+          const c = ln.charAt(0);
+          if (c === "+") { newC++; return ln; }
+          if (c === "-") { oldC++; return ln; }
+          oldC++; newC++; return " " + ln;
+        }).join("\n");
+        return `--- a/${name}\n+++ b/${name}\n@@ -1,${oldC} +1,${newC} @@\n` + body + "\n";
+      };
+      const Diff = ({ file, old, new: next, patch, split, bare }) => {
+        const name = file || "file";
+        // Build the unified patch string from whichever inputs we got.
+        const patchStr = useMemo(() => {
+          if (patch) return LOOKS_LIKE_PATCH.test(patch) ? patch : normalizeBareDiff(patch, name);
+          if (bare != null) return normalizeBareDiff(bare, name);
+          return createTwoFilesPatch(name, name, withTrailingNL(old), withTrailingNL(next));
+        }, [file, old, next, patch, bare]);
+        // The raw text to copy + to fall back on if the patch is unusable.
+        const rawText = bare != null ? bare : patch != null ? patch : (next ?? "");
+        const copyText = (old != null || next != null) && patch == null && bare == null ? (next ?? "") : rawText;
+        // No hunk header => nothing for the lib to render; fall back to a plain
+        // Shiki `diff` block instead of letting the lib error into the DOM.
+        if (!/@@/.test(patchStr)) return html`<${CodeBlock} code=${rawText} lang="diff" />`;
+        return html`
+          <div class="my-4 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel-2)]">
+            <div class="flex items-center justify-between border-b border-[var(--border-soft)] px-3 py-1.5">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">${file || "DIFF"}</span>
+              <${CopyBtn} text=${copyText} />
+            </div>
+            <div>
+              <${PatchDiff}
+                patch=${patchStr}
+                disableWorkerPool=${true}
+                options=${{ theme: "poimandres", diffStyle: split ? "split" : "unified", diffIndicators: "classic", lineDiffType: "word", overflow: "scroll", disableFileHeader: true }} />
+            </div>
+          </div>`;
+      };
+
+      // ---- diagrams (beautiful-mermaid) ----------------------------------
+      const DiagramCard = ({ title, children }) => html`
+        <div class="my-6 rounded-lg border border-[var(--border)] bg-[var(--panel-2)] p-4">
+          ${title && html`<div class="mb-3 text-[11px] uppercase tracking-wider text-[var(--muted)]">${title}</div>`}
+          ${children}
+        </div>`;
+      const Mermaid = ({ chart }) => {
+        const svg = useMemo(() => {
+          try { return renderMermaidSVG(chart.replace(/^\s+/gm, ""), DIAGRAM_THEME); }
+          catch (e) { console.warn("mermaid", e); return null; }
+        }, [chart]);
+        return svg
+          ? html`<div class="bm-host min-h-[150px]" dangerouslySetInnerHTML=${{ __html: svg }} />`
+          : html`<div class="grid min-h-[150px] place-items-center text-xs text-[var(--rose)]">diagram error</div>`;
+      };
+
+      // ---- callouts -------------------------------------------------------
+      // Info / decision / reference callouts render as the SAME neutral card as
+      // the Interfaces panel (panel-2 bg, border, eyebrow label). Genuinely
+      // semantic tones (warning=amber, risk=rose) keep their colour.
+      const SEMANTIC_TONE = {
+        warning: { box: "border-amber-500/40 bg-amber-500/10", eyebrow: "text-amber-300", body: "text-amber-200" },
+        risk:    { box: "border-rose-500/40 bg-rose-500/10",   eyebrow: "text-rose-300",  body: "text-rose-200" },
+      };
+      const Callout = ({ tone = "info", title, children }) => {
+        const semantic = SEMANTIC_TONE[tone];
+        if (semantic) {
+          return html`
+            <div class="my-4 rounded-lg border ${semantic.box} px-4 py-3">
+              ${title && html`<div class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider ${semantic.eyebrow}">${title}</div>`}
+              <div class="text-sm leading-relaxed ${semantic.body} [&>p]:m-0 [&>p]:text-inherit">${children}</div>
+            </div>`;
+        }
+        // info / decision / reference -> neutral card matching Interfaces.
+        return html`
+          <div class="my-4 rounded-lg border border-[var(--border-soft)] bg-[var(--panel-2)] px-4 py-3">
+            ${title && html`<div class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">${title}</div>`}
+            <div class="text-sm leading-relaxed text-[var(--ink-2)] [&>p]:m-0 [&>p]:text-inherit">${children}</div>
+          </div>`;
+      };
+      // Decision is a plan-specific callout: same neutral Interfaces-card style,
+      // with a "Decision" eyebrow and the title beside it.
+      const Decision = ({ title, children }) => html`
+        <div class="my-4 rounded-lg border border-[var(--border-soft)] bg-[var(--panel-2)] px-4 py-3">
+          <div class="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">Decision</span>
+            ${title && html`<span class="text-sm font-semibold text-[var(--ink)]">${title}</span>`}
+          </div>
+          <div class="text-sm leading-relaxed text-[var(--ink-2)] [&>p]:m-0">${children}</div>
+        </div>`;
+      const Note = ({ children }) => html`
+        <div class="my-3 rounded-md border border-dashed border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-[12.5px] italic leading-relaxed text-[var(--muted)]">
+          <span class="font-semibold not-italic text-[var(--ink-2)]">Note · </span>${children}
+        </div>`;
+      const SectionNote = ({ children }) => html`
+        <p class="my-5 rounded-lg border border-[var(--border-soft)] bg-[var(--panel)] px-4 py-3 text-sm leading-relaxed text-[var(--ink-2)]">${children}</p>`;
+
+      // ---- open questions (interactive form, persisted to a sidecar JSON) --
+      // <Questions> is a form the reader fills in to settle plan-shaping
+      // decisions. Each <Question> renders single-select (radio) or, with
+      // `multiple`, multi-select (checkbox) options — always with one marked
+      // Recommended — plus, unless `allowOther={false}`, an "Other" choice that
+      // reveals a textarea. Answers POST to /answers (a <plan>.answers.json
+      // sibling) and reload on refresh, so a submitted form persists. The
+      // authoring agent polls that sidecar and continues once it appears. Submit
+      // enables only when the form differs from what was last saved.
+      const OTHER = "__other__";
+      const QuestionsCtx = createContext(null);
+      const planFile = () => new URLSearchParams(location.search).get("file");
+      // An answer is { value, other } (single) or { values: [], other } (multi);
+      // the shape (a `values` array vs a `value`) distinguishes them, so the
+      // signature / answered checks don't need the question metadata.
+      const isMultiAns = (v) => Array.isArray(v?.values);
+      const answerHasOther = (v) => (isMultiAns(v) ? v.values.includes(OTHER) : v?.value === OTHER);
+      const isAnswered = (v) => {
+        if (!v) return false;
+        const otherOk = !answerHasOther(v) || (v.other ?? "").trim().length > 0;
+        return (isMultiAns(v) ? v.values.length > 0 : !!v.value) && otherOk;
+      };
+      const normalizeAnswers = (a) => {
+        const o = {};
+        for (const k of Object.keys(a).sort()) {
+          const v = a[k];
+          if (!isAnswered(v)) continue;
+          const other = answerHasOther(v) ? (v.other ?? "").trim() : null;
+          o[k] = isMultiAns(v) ? { values: [...v.values].sort(), other } : { value: v.value, other };
+        }
+        return JSON.stringify(o);
+      };
+
+      // Custom radio / checkbox mark. The native control is visually hidden but
+      // kept for keyboard + a11y (as a `peer`); this span carries the look:
+      // accent-filled when on, a quiet ring otherwise, brighter on row hover,
+      // with a keyboard focus ring. A circle for single-select, a rounded square
+      // (with a stroked check) for multi.
+      const ChoiceMark = ({ on, multi }) => html`
+        <span aria-hidden="true" class="mt-0.5 grid h-[18px] w-[18px] flex-none place-items-center border transition-colors duration-150 ${multi ? "rounded-[6px]" : "rounded-full"} ${on ? "border-[var(--accent)] bg-[var(--accent)]" : "border-[var(--border)] bg-[var(--panel-2)] group-hover:border-[var(--muted)]"} peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]">
+          ${on && (multi
+            ? html`<svg viewBox="0 0 14 14" class="h-3 w-3" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.3 6 10.3 11 4" /></svg>`
+            : html`<span class="h-[7px] w-[7px] rounded-full bg-white"></span>`)}
+        </span>`;
+
+      const Question = ({ id, prompt, options = [], recommended, multiple = false, allowOther = true }) => {
+        const ctx = useContext(QuestionsCtx);
+        const register = ctx.register;
+        useEffect(() => { register(id, { prompt, options, recommended, multiple, allowOther }); }, [id]);
+        const a = ctx.answers[id] || (multiple ? { values: [], other: "" } : { value: null, other: "" });
+        const on = (val) => (multiple ? a.values.includes(val) : a.value === val);
+        const toggle = (val) => {
+          if (multiple) {
+            const next = a.values.includes(val) ? a.values.filter((x) => x !== val) : [...a.values, val];
+            ctx.setAnswer(id, { values: next, other: a.other ?? "" });
+          } else {
+            ctx.setAnswer(id, { value: val, other: a.other ?? "" });
+          }
+        };
+        const setOther = (text) => {
+          if (multiple) {
+            const next = a.values.includes(OTHER) ? a.values : [...a.values, OTHER];
+            ctx.setAnswer(id, { values: next, other: text });
+          } else {
+            ctx.setAnswer(id, { value: OTHER, other: text });
+          }
+        };
+        const all = allowOther ? [...options, { value: OTHER, label: "Other", other: true }] : options;
+        return html`
+          <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-2 flex flex-wrap items-center gap-2 p-0 text-[14px] font-semibold text-[var(--ink)]">
+              ${prompt}
+              ${multiple && html`<span class="rounded bg-[var(--panel-2)] px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--muted)]">Select all that apply</span>`}
+            </legend>
+            <div class="space-y-1.5">
+              ${all.map((o) => {
+                const sel = on(o.value);
+                const isRec = recommended && o.value === recommended;
+                return html`
+                  <div key=${o.value} class="rounded-lg border transition-colors ${sel ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-[var(--panel-2)] hover:border-[var(--muted)]"}">
+                    <label class="group flex cursor-pointer items-start gap-3 px-3 py-2.5">
+                      <input type=${multiple ? "checkbox" : "radio"} name=${id} checked=${sel} onChange=${() => toggle(o.value)} class="peer sr-only" />
+                      <${ChoiceMark} on=${sel} multi=${multiple} />
+                      <span class="min-w-0 flex-1">
+                        <span class="flex flex-wrap items-center gap-2">
+                          <span class="text-[13.5px] font-medium text-[var(--ink)]">${o.label}</span>
+                          ${isRec && html`<span class="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-2)] ring-1 ring-inset ring-[var(--accent)]/30">Recommended</span>`}
+                        </span>
+                        ${o.detail && html`<span class="mt-0.5 block text-[12.5px] leading-relaxed text-[var(--muted)]">${o.detail}</span>`}
+                      </span>
+                    </label>
+                    ${o.other && sel && html`
+                      <div class="px-3 pb-2.5 pl-10">
+                        <textarea rows="2" placeholder="Describe what you'd prefer…" value=${a.other ?? ""} onInput=${(e) => setOther(e.target.value)}
+                          class="block w-full resize-y rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[13px] text-[var(--ink)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"></textarea>
+                      </div>`}
+                  </div>`;
+              })}
+            </div>
+          </fieldset>`;
+      };
+
+      const Questions = ({ id = "questions", title = "Questions to confirm", intro, children }) => {
+        const [meta, setMeta] = useState({});
+        const [answers, setAnswers] = useState({});
+        const [saved, setSaved] = useState({ at: null, sig: normalizeAnswers({}) });
+        const [status, setStatus] = useState("idle"); // idle | saving | error
+        const register = (qid, m) => setMeta((p) => (p[qid] ? p : { ...p, [qid]: m }));
+        const setAnswer = (qid, ans) => setAnswers((p) => ({ ...p, [qid]: ans }));
+
+        // Reload any previously submitted answers so the form persists on refresh.
+        useEffect(() => {
+          const file = planFile();
+          if (!file) return;
+          (async () => {
+            try {
+              const res = await fetch("/answers?path=" + encodeURIComponent(file));
+              const data = await res.json();
+              if (data && data.answers) {
+                const next = {};
+                for (const [k, v] of Object.entries(data.answers)) {
+                  if (!v) continue;
+                  if (Array.isArray(v.values)) { if (v.values.length) next[k] = { values: v.values, other: v.other ?? "" }; }
+                  else if (v.value) next[k] = { value: v.value, other: v.other ?? "" };
+                }
+                setAnswers(next);
+                setSaved({ at: data.submittedAt ?? null, sig: normalizeAnswers(next) });
+              }
+            } catch {}
+          })();
+        }, []);
+
+        const sig = normalizeAnswers(answers);
+        const dirty = sig !== saved.sig;
+        const total = Object.keys(meta).length;
+        const answeredCount = Object.keys(meta).filter((k) => isAnswered(answers[k])).length;
+
+        const submit = async () => {
+          const file = planFile();
+          if (!file) { setStatus("error"); return; }
+          setStatus("saving");
+          const out = {};
+          let complete = true;
+          const labelFor = (m, val) => (m.options || []).find((o) => o.value === val)?.label ?? val;
+          for (const qid of Object.keys(meta)) {
+            const m = meta[qid];
+            const v = answers[qid];
+            if (!isAnswered(v)) complete = false;
+            if (m.multiple) {
+              const vals = v?.values ?? [];
+              const otherTxt = (v?.other ?? "").trim();
+              out[qid] = {
+                prompt: m.prompt, multiple: true,
+                values: vals,
+                labels: vals.map((val) => (val === OTHER ? "Other" : labelFor(m, val))),
+                other: vals.includes(OTHER) ? (otherTxt || null) : null,
+              };
+            } else if (v?.value === OTHER) {
+              out[qid] = { prompt: m.prompt, value: OTHER, label: "Other", other: (v.other ?? "").trim() || null };
+            } else {
+              out[qid] = { prompt: m.prompt, value: v?.value ?? null, label: v?.value ? labelFor(m, v.value) : null, other: null };
+            }
+          }
+          const payload = { submittedAt: new Date().toISOString(), complete, answers: out };
+          try {
+            const res = await fetch("/answers?path=" + encodeURIComponent(file), {
+              method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+            });
+            if (!res.ok) throw new Error(String(res.status));
+            setSaved({ at: payload.submittedAt, sig });
+            setStatus("idle");
+          } catch { setStatus("error"); }
+        };
+
+        return html`
+          <${QuestionsCtx.Provider} value=${{ register, setAnswer, answers }}>
+            <section id=${id} data-nav="top" data-nav-label="Questions" class="my-8 scroll-mt-24">
+              <div class="overflow-hidden rounded-xl border border-[var(--accent)] bg-[var(--panel)]">
+                <div class="border-b border-[var(--border-soft)] px-5 py-3.5">
+                  <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-2)]">
+                    <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"></span> Needs your input
+                  </div>
+                  <h2 class="m-0 mt-1 text-xl font-semibold text-[var(--ink)]">${title}</h2>
+                  ${intro && html`<p class="m-0 mt-1 text-sm leading-relaxed text-[var(--ink-2)]">${intro}</p>`}
+                </div>
+                <div class="space-y-5 px-5 py-5">${children}</div>
+                <div class="flex flex-wrap items-center gap-3 border-t border-[var(--border-soft)] px-5 py-3.5">
+                  <button onClick=${submit} disabled=${!dirty || status === "saving"}
+                    class="rounded-md px-3.5 py-1.5 text-[13px] font-semibold transition ${!dirty || status === "saving" ? "cursor-not-allowed bg-[var(--panel-2)] text-[var(--muted)]" : "bg-[var(--accent)] text-white hover:opacity-90"}">
+                    ${status === "saving" ? "Submitting…" : "Submit answers"}</button>
+                  ${total > 0 && html`<span class="text-[12px] text-[var(--muted)]">${answeredCount}/${total} answered</span>`}
+                  ${status === "error" && html`<span class="text-[12.5px] text-rose-300">Could not save — is the local server (view.sh) still running?</span>`}
+                  ${status !== "error" && dirty && saved.at && html`<span class="text-[12.5px] text-amber-300">Unsaved changes</span>`}
+                  ${status !== "error" && !dirty && saved.at && html`<span class="text-[12.5px] text-emerald-300">✓ Submitted — the agent will pick these up.</span>`}
+                </div>
+              </div>
+            </section>
+          <//>`;
+      };
+
+      // ---- header pieces --------------------------------------------------
+      const PlanHeader = ({ title, date, status, repo, goal, stats = [] }) => html`
+        <header id="overview" data-nav="top" data-nav-label="Overview" class="mb-8 scroll-mt-24">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--muted)]">
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent-2)] ring-1 ring-inset ring-[var(--accent)]/25">
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"></span>${status}
+            </span>
+            <span class="font-mono">${repo}</span><span class="text-[var(--border)]">·</span><span>${date}</span>
+            <span class="text-[var(--border)]">·</span><span class="uppercase tracking-wider text-[11px]">Implementation plan</span>
+          </div>
+          <h1 class="mt-3 text-4xl font-semibold tracking-tight text-[var(--ink)]">${title}</h1>
+          <p class="mt-3 max-w-3xl text-base leading-relaxed text-[var(--ink-2)]">${goal}</p>
+          <div class="mt-6 grid grid-cols-2 sm:grid-cols-4">
+            ${stats.map((s, i) => html`
+              <div key=${i} class="px-5 py-1 ${i % 4 === 0 ? "" : "sm:border-l sm:border-[var(--border)]"} ${i % 2 === 0 ? "pl-0 sm:pl-5" : "border-l border-[var(--border)]"}">
+                <div class="text-2xl font-semibold text-[var(--accent-2)]">${s.n}</div>
+                <div class="mt-0.5 text-[11px] uppercase tracking-wider text-[var(--muted)]">${s.label}</div>
+              </div>`)}
+          </div>
+        </header>`;
+
+      const Architecture = ({ children }) => html`
+        <section id="architecture" class="my-8 scroll-mt-24">
+          <h2 class="mb-3 text-xl font-semibold text-[var(--ink)]">Architecture</h2>
+          <p class="leading-relaxed text-[var(--ink-2)]">${children}</p>
+        </section>`;
+
+      const TechStack = ({ items = [] }) => html`
+        <div class="my-6">
+          <div class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">Tech stack</div>
+          <div class="flex flex-wrap gap-2">
+            ${items.map((t, i) => html`<span key=${i} class="rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-2)]">${t}</span>`)}
+          </div>
+        </div>`;
+
+      const ConstraintList = ({ items = [] }) => html`
+        <div class="my-4 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)]">
+          ${items.map((it, i) => html`
+            <div key=${i} class="grid grid-cols-1 gap-1 border-b border-[var(--border-soft)] px-4 py-3 last:border-0 sm:grid-cols-[200px_minmax(0,1fr)] sm:gap-4">
+              <div class="text-sm font-semibold text-[var(--ink)]">${it.k}</div>
+              <div class="text-sm leading-relaxed text-[var(--ink-2)]">${it.v}</div>
+            </div>`)}
+        </div>`;
+
+      const FileMap = ({ groups = [] }) => html`
+        <div class="my-5 space-y-5">
+          ${groups.map((g, gi) => html`
+            <div key=${gi} class="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)]">
+              <div class="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-soft)] bg-white/[0.015] px-4 py-2.5">
+                <span class="text-sm font-semibold text-[var(--ink)]">${g.title}</span>
+                <span class="font-mono text-[11px] text-[var(--muted)]">${g.dir}</span>
+              </div>
+              <ul>
+                ${g.files.map((f, fi) => html`
+                  <li key=${fi} class="flex flex-col gap-1 border-b border-[var(--border-soft)] px-4 py-2.5 last:border-0 sm:flex-row sm:items-start sm:gap-3">
+                    <div class="flex min-w-0 flex-1 items-center gap-2">
+                      <${KindBadge} k=${f.test ? "test" : f.k} />
+                      <span class="truncate font-mono text-[12.5px] text-[var(--ink-2)]">${f.p}</span>
+                    </div>
+                    ${f.n && html`<span class="flex-1 text-[12.5px] leading-relaxed text-[var(--muted)]">${f.n}</span>`}
+                  </li>`)}
+              </ul>
+            </div>`)}
+        </div>`;
+
+      const PhaseOverview = ({ phases = [] }) => html`
+        <div class="my-5 grid gap-3 sm:grid-cols-2">
+          ${phases.map((p, i) => html`
+            <a key=${i} href=${"#" + p.id} class="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--panel)] px-4 py-3.5 transition hover:border-[var(--accent)] hover:bg-white/[0.02]">
+              <div class="grid h-10 w-10 flex-none place-items-center rounded-lg bg-[var(--panel-2)] font-mono text-sm font-semibold text-[var(--accent-2)]">${p.n}</div>
+              <div class="min-w-0 flex-1">
+                <div class="text-sm font-semibold text-[var(--ink)] group-hover:text-[var(--accent-2)]">Phase ${p.n} · ${p.title}</div>
+                <div class="truncate text-[12px] text-[var(--muted)]">${p.note}</div>
+              </div>
+              <div class="flex-none text-right">
+                <div class="text-lg font-semibold text-[var(--ink-2)]">${p.tasks}</div>
+                <div class="text-[10px] uppercase tracking-wider text-[var(--muted)]">tasks</div>
+              </div>
+            </a>`)}
+        </div>`;
+
+      // ---- Phase (group header + phase-scoped expand/collapse-all) --------
+      // Each Phase owns its own bulk signal AND mirrors the global one. It
+      // republishes a combined signal through PlanCtx so this phase's Tasks
+      // react both to the sidebar's "Expand/Collapse all" and to this phase's
+      // own button — a Task only reacts when the signal it subscribes to bumps.
+      const Phase = ({ id, n, title, note, count, children }) => {
+        const parent = useContext(PlanCtx);
+        // The published signal for THIS phase's Tasks. It bumps when either the
+        // global sidebar signal or this phase's own button fires; `action` always
+        // reflects whichever source bumped last.
+        const [phaseBulk, setPhaseBulk] = useState({ action: null, n: 0 });
+        // Mirror the global signal: when the sidebar bumps, republish it here.
+        useEffect(() => {
+          if (parent.bulk.n === 0) return;
+          setPhaseBulk((b) => ({ action: parent.bulk.action, n: b.n + 1 }));
+        }, [parent.bulk.n]);
+        const phaseCtx = {
+          ...parent,
+          bulk: phaseBulk,
+          bumpBulk: (a) => setPhaseBulk((b) => ({ action: a, n: b.n + 1 })),
+        };
+        return html`
+          <${PlanCtx.Provider} value=${phaseCtx}>
+            <section id=${id} data-nav="phase" data-nav-label=${"Phase " + n + " · " + title} class="mt-14 scroll-mt-24">
+              <div class="mb-5 flex flex-wrap items-center gap-3 border-b border-[var(--border)] pb-3">
+                <span class="grid h-9 w-9 flex-none place-items-center rounded-lg bg-[var(--panel-2)] font-mono text-sm font-semibold text-[var(--accent-2)]">${n}</span>
+                <h2 class="m-0 text-xl font-semibold text-[var(--ink)]">Phase ${n} — ${title}</h2>
+                ${count && html`<span class="rounded-full bg-[var(--panel-2)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--muted)]">${count}</span>`}
+                ${note && html`<span class="hidden text-[13px] text-[var(--muted)] sm:inline">${note}</span>`}
+              </div>
+              <div class="mb-3 flex gap-2">
+                <button onClick=${() => phaseCtx.bumpBulk("expand")} class="rounded-md border border-[var(--border)] px-2 py-1 text-[12px] text-[var(--ink-2)] transition hover:bg-white/[0.03]">Expand all</button>
+                <button onClick=${() => phaseCtx.bumpBulk("collapse")} class="rounded-md border border-[var(--border)] px-2 py-1 text-[12px] text-[var(--ink-2)] transition hover:bg-white/[0.03]">Collapse all</button>
+              </div>
+              <div class="space-y-4">${children}</div>
+            </section>
+          <//>`;
+      };
+
+      // ---- Task (collapsible, carries Files + Interfaces) ----------------
+      const FileRow = ({ f }) => html`
+        <li class="flex items-center gap-2 py-0.5">
+          <${KindBadge} k=${f.k === "test" ? "test" : f.k} />
+          <span class="truncate font-mono text-[12px] text-[var(--ink-2)]">${f.p}</span>
+          ${f.n && html`<span class="hidden truncate text-[11px] text-[var(--muted)] md:inline">— ${f.n}</span>`}
+        </li>`;
+
+      const Task = (props) => {
+        const { id, n, title, summary, files = [], produces, consumes, children } = props;
+        const ctx = useContext(PlanCtx);
+        const [open, setOpen] = useState(false);
+        useEffect(() => { if (ctx.bulk.action) setOpen(ctx.bulk.action === "expand"); }, [ctx.bulk.n]);
+        return html`
+          <article id=${id} data-nav="task" data-nav-label=${n + " · " + title} class="scroll-mt-24 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)]">
+            <header class="flex cursor-pointer select-none items-center gap-3 px-5 py-3.5 hover:bg-white/[0.02]" onClick=${() => setOpen((o) => !o)}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 flex-none text-[var(--muted)] transition-transform ${open ? "rotate-90" : ""}"><path d="m9 18 6-6-6-6" /></svg>
+              <span class="grid h-6 w-6 flex-none place-items-center rounded-md bg-[var(--panel-2)] font-mono text-xs text-[var(--accent-2)]">${n}</span>
+              <h3 class="m-0 flex-1 text-[15px] font-semibold text-[var(--ink)]">${title}</h3>
+              <span class="hidden flex-none font-mono text-[11px] text-[var(--muted)] sm:inline">${files.length} file${files.length === 1 ? "" : "s"}</span>
+            </header>
+            ${open && html`
+              <div class="card-body min-w-0 space-y-5 border-t border-[var(--border-soft)] px-5 py-5">
+                ${summary && html`<p class="m-0 text-sm leading-relaxed text-[var(--ink-2)]">${summary}</p>`}
+                <div>
+                  <div class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">Files</div>
+                  <ul>${files.map((f, i) => html`<${FileRow} key=${i} f=${f} />`)}</ul>
+                </div>
+                ${(produces || consumes) && html`
+                  <div class="rounded-lg border border-[var(--border-soft)] bg-[var(--panel-2)] p-3">
+                    <div class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">Interfaces</div>
+                    ${produces && html`<div class="mb-2"><span class="text-[11px] font-semibold uppercase tracking-wide text-emerald-300">Produces</span><p class="mt-0.5 text-[12.5px] leading-relaxed text-[var(--ink-2)]">${produces}</p></div>`}
+                    ${consumes && html`<div><span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--accent-2)]">Consumes</span><p class="mt-0.5 text-[12.5px] leading-relaxed text-[var(--ink-2)]">${consumes}</p></div>`}
+                  </div>`}
+                <div class="min-w-0">${children}</div>
+              </div>`}
+          </article>`;
+      };
+
+      // ---- Step (full-width; "Step N" badge + title, no rail) -----------
+      const Step = ({ n, label, command, expected, kind = "default", children }) => {
+        const [done, setDone] = useState(false);
+        const sk = STEP_KIND[kind] || STEP_KIND.default;
+        return html`
+          <div class="mb-5 last:mb-0">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button
+                onClick=${() => setDone((d) => !d)}
+                aria-pressed=${done}
+                aria-label=${"Toggle step " + n}
+                class="inline-flex flex-none items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider transition ${done ? "opacity-60" : ""}"
+                style=${{ color: sk.fg, background: sk.bg, borderColor: sk.bd }}>
+                ${done ? html`<span class="text-[9px] font-bold leading-none">✓</span>` : null}
+                <span>Step ${n}</span>
+              </button>
+              <span class="text-[13.5px] font-semibold ${done ? "text-[var(--muted)] line-through" : "text-[var(--ink)]"}">${label}</span>
+            </div>
+            ${(command || expected || children) && html`
+              <div class="mt-2">
+                ${children}
+                ${command && html`<${CodeBlock} code=${command} lang="bash" />`}
+                ${expected && html`
+                  <div class="my-2 flex items-start gap-2 rounded-md border border-[var(--border-soft)] bg-[var(--panel-2)] px-3 py-2 text-[12.5px] leading-relaxed">
+                    <span class="mt-0.5 flex-none text-[10px] font-semibold uppercase tracking-wider ${/PASS|round-trip|appear|surface|present|resolve|flip|links/i.test(expected) ? "text-emerald-300" : /FAIL/i.test(expected) ? "text-rose-300" : "text-[var(--muted)]"}">Expected</span>
+                    <span class="text-[var(--ink-2)]">${expected}</span>
+                  </div>`}
+              </div>`}
+          </div>`;
+      };
+
+      // ---- closing sections ----------------------------------------------
+      const VerificationMatrix = ({ rows = [] }) => html`
+        <div class="my-4 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--panel)]">
+          <table class="w-full border-collapse text-sm">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-left text-[11px] uppercase tracking-wider text-[var(--muted)]">
+                <th class="px-4 py-2.5 font-semibold">Capability</th>
+                <th class="px-4 py-2.5 font-semibold">Simulator (mock)</th>
+                <th class="px-4 py-2.5 font-semibold">Device (native)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((r, i) => html`
+                <tr key=${i} class="border-b border-[var(--border-soft)] last:border-0">
+                  <td class="px-4 py-2.5 text-[var(--ink-2)]">${r.cap}</td>
+                  <td class="px-4 py-2.5 font-mono text-[12px] text-[var(--ink-2)]">${r.sim}</td>
+                  <td class="px-4 py-2.5 font-mono text-[12px] text-[var(--ink-2)]">${r.dev}</td>
+                </tr>`)}
+            </tbody>
+          </table>
+        </div>`;
+
+      const OutOfScope = ({ items = [] }) => html`
+        <ul class="my-4 space-y-2">
+          ${items.map((it, i) => html`
+            <li key=${i} class="flex items-start gap-2.5 rounded-lg border border-[var(--border-soft)] bg-[var(--panel)] px-3.5 py-2.5 text-sm text-[var(--ink-2)]">
+              <span class="mt-1 h-1.5 w-1.5 flex-none rounded-full bg-[var(--muted)]"></span><span>${it}</span>
+            </li>`)}
+        </ul>`;
+
+      // ---- styled base elements ------------------------------------------
+      const H2 = ({ id, children }) => html`<h2 id=${id} data-nav="top" class="mt-14 mb-4 scroll-mt-24 text-xl font-semibold text-[var(--ink)]">${children}</h2>`;
+      const base = {
+        h1: (p) => html`<h1 class="text-3xl font-semibold tracking-tight text-[var(--ink)]">${p.children}</h1>`,
+        h2: (p) => html`<h2 class="mt-12 mb-4 text-xl font-semibold text-[var(--ink)]">${p.children}</h2>`,
+        h3: (p) => html`<h3 class="mt-6 mb-2 text-base font-semibold text-[var(--ink)]">${p.children}</h3>`,
+        p: (p) => html`<p class="my-4 leading-relaxed text-[var(--ink-2)]">${p.children}</p>`,
+        a: (p) => html`<a class="text-[var(--accent-2)] underline underline-offset-2" ...${p}>${p.children}</a>`,
+        ul: (p) => html`<ul class="my-4 list-disc space-y-1 pl-5 text-[var(--ink-2)]">${p.children}</ul>`,
+        ol: (p) => html`<ol class="my-4 list-decimal space-y-1 pl-5 text-[var(--ink-2)]">${p.children}</ol>`,
+        li: (p) => html`<li class="leading-relaxed">${p.children}</li>`,
+        strong: (p) => html`<strong class="font-semibold text-[var(--ink)]">${p.children}</strong>`,
+        em: (p) => html`<em class="text-[var(--ink-2)]">${p.children}</em>`,
+        hr: () => html`<hr class="my-10 border-[var(--border)]" />`,
+        blockquote: (p) => html`<div class="my-4 rounded-md border-l-2 border-[var(--border)] bg-[var(--panel-2)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-2)] [&>p]:my-1">${p.children}</div>`,
+        pre: Pre,
+        table: (p) => html`<div class="my-4 overflow-x-auto rounded-xl border border-[var(--border)]"><table class="w-full border-collapse text-sm">${p.children}</table></div>`,
+        thead: (p) => html`<thead class="border-b border-[var(--border)] text-left text-[11px] uppercase tracking-wider text-[var(--muted)]">${p.children}</thead>`,
+        th: (p) => html`<th class="px-4 py-2.5 font-semibold">${p.children}</th>`,
+        td: (p) => html`<td class="border-b border-[var(--border-soft)] px-4 py-2.5 text-[var(--ink-2)]">${p.children}</td>`,
+        code: (p) => html`<code class="rounded bg-[var(--panel-2)] px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--accent-2)]">${p.children}</code>`,
+      };
+      const components = {
+        ...base, H2, PlanHeader, Architecture, TechStack, ConstraintList, FileMap,
+        PhaseOverview, Phase, Task, Step, DiagramCard, Mermaid, Callout, Decision,
+        Note, SectionNote, VerificationMatrix, OutOfScope, Diff, Questions, Question,
+      };
+
+      // ---- docs-style shell (top bar / left phase-task nav / content) ----
+      // The sidebar NAV is DERIVED from the rendered DOM — there is no hand-authored
+      // array to keep in sync. Every nav target renders a `data-nav` attribute:
+      //   PlanHeader -> data-nav="top" (label "Overview")
+      //   <H2 id>    -> data-nav="top" (label = heading text)
+      //   <Phase id> -> data-nav="phase" (label "Phase N · title")
+      //   <Task id>  -> data-nav="task"  (label "N · title"), nested under its phase
+      // deriveNav walks those in document order and rebuilds the {top|phase+tasks}
+      // shape the SideNav already renders. Authors only choose ids in the MDX.
+      const deriveNav = (rootEl) => {
+        const nav = [];
+        for (const el of rootEl.querySelectorAll("[data-nav]")) {
+          const item = { id: el.id, label: el.dataset.navLabel ?? el.textContent.trim() };
+          const kind = el.dataset.nav;
+          const last = nav[nav.length - 1];
+          if (kind === "task" && last && last.phase) last.tasks.push(item);
+          else if (kind === "phase") nav.push({ ...item, phase: true, tasks: [] });
+          else nav.push({ ...item, top: true });
+        }
+        return nav;
+      };
+
+      const TopBar = () => html`
+        <header class="sticky top-0 z-20 border-b border-[var(--border)] backdrop-blur" style=${{ background: "rgba(10,11,14,0.82)" }}>
+          <div class="mx-auto flex max-w-[1180px] items-center justify-between px-6 py-3.5">
+            <a href="#overview" class="flex items-center gap-2 font-semibold text-[var(--accent-2)]">
+              <svg viewBox="0 0 24 24" fill="none" class="h-5 w-5 flex-none text-[var(--accent)]" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="19" height="19" rx="6.5" stroke="currentColor" stroke-width="2" />
+                <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="2" />
+                <circle cx="12" cy="12" r="1.9" fill="currentColor" />
+              </svg> Plan
+            </a>
+            <div class="flex items-center gap-5 text-[13px] text-[var(--muted)]">
+              <a href="#phases" class="hover:text-[var(--ink-2)]">Phases</a>
+              <a href="#file-map" class="hover:text-[var(--ink-2)]">Files</a>
+              <span class="hidden text-[var(--border)] sm:inline">|</span>
+              <span class="hidden sm:inline">Implementation plan</span>
+            </div>
+          </div>
+        </header>`;
+
+      const SideNav = ({ nav = [], active, setActive }) => {
+        const ctx = useContext(PlanCtx);
+        // Keep the highlighted link visible as scroll-spy walks a long task list.
+        useEffect(() => {
+          const el = document.querySelector('aside [data-active="true"]');
+          if (el) el.scrollIntoView({ block: "nearest" });
+        }, [active]);
+        const link = (item, isTask) => {
+          const on = active === item.id;
+          return html`<a key=${item.id} href=${"#" + item.id} data-active=${on} onClick=${() => setActive(item.id)}
+            class="block px-3 py-1 text-[13px] transition ${isTask ? "ml-3 border-l border-[var(--border-soft)] pl-3" : ""} ${on ? "bg-[var(--accent-soft)] text-[var(--accent-2)]" : "text-[var(--ink-2)] hover:bg-white/[0.03] hover:text-[var(--ink)]"}">
+            <span class="truncate">${item.label}</span></a>`;
+        };
+        return html`
+          <aside class="hidden lg:block">
+            <div class="sticky top-20 max-h-[calc(100vh-6rem)] space-y-1 overflow-y-auto pr-1">
+              <div class="flex gap-2 px-2.5 pb-2">
+                <button onClick=${() => ctx.bumpBulk("expand")} class="rounded-md border border-[var(--border)] px-2 py-1 text-[12px] text-[var(--ink-2)] hover:bg-white/[0.03]">Expand all</button>
+                <button onClick=${() => ctx.bumpBulk("collapse")} class="rounded-md border border-[var(--border)] px-2 py-1 text-[12px] text-[var(--ink-2)] hover:bg-white/[0.03]">Collapse all</button>
+              </div>
+              <nav class="space-y-0.5">
+                ${nav.map((item) => {
+                  if (item.top) return link(item, false);
+                  if (item.phase) return html`
+                    <div key=${item.id} class="pt-2">
+                      ${link(item, false)}
+                      <div class="mt-0.5 space-y-0.5">${item.tasks.map((t) => link(t, true))}</div>
+                    </div>`;
+                  return null;
+                })}
+              </nav>
+            </div>
+          </aside>`;
+      };
+
+      const App = ({ Content }) => {
+        const [bulk, setBulk] = useState({ action: null, n: 0 });
+        const [active, setActive] = useState("overview");
+        const [nav, setNav] = useState([]);
+        // After the MDX Content mounts, the id-bearing nodes exist in the DOM, so
+        // (a) sync the tab title to the plan's <h1> and (b) derive the sidebar NAV
+        // from the rendered [data-nav] elements. No hand-authored NAV array.
+        useEffect(() => {
+          const main = document.querySelector("main");
+          const t = main?.querySelector("h1")?.textContent?.trim();
+          if (t) document.title = t;
+          if (main) setNav(deriveNav(main));
+        }, []);
+        // Scroll-spy: as the reader scrolls, highlight the section nearest the top
+        // of the viewport. The active item is the LAST nav target whose top has
+        // crossed a line just under the sticky header; at page bottom we force the
+        // final target so the last short section can still light up.
+        useEffect(() => {
+          if (!nav.length) return;
+          let raf = 0;
+          const compute = () => {
+            raf = 0;
+            if (performance.now() < navSuppressUntil) return;
+            const els = [...document.querySelectorAll("main [data-nav]")];
+            if (!els.length) return;
+            const line = 130;
+            let current = els[0];
+            for (const el of els) {
+              if (el.getBoundingClientRect().top <= line) current = el; else break;
+            }
+            if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4)
+              current = els[els.length - 1];
+            if (current?.id) setActive(current.id);
+          };
+          const onScroll = () => { if (!raf) raf = requestAnimationFrame(compute); };
+          window.addEventListener("scroll", onScroll, { passive: true });
+          compute();
+          return () => { window.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
+        }, [nav]);
+        // Clicking a nav link sets active immediately and mutes scroll-spy briefly
+        // so intermediate sections don't steal the highlight during smooth scroll.
+        const go = (id) => { navSuppressUntil = performance.now() + 700; setActive(id); };
+        const ctx = { bulk, bumpBulk: (action) => setBulk((b) => ({ action, n: b.n + 1 })) };
+        return html`
+          <${PlanCtx.Provider} value=${ctx}>
+            <${TopBar} />
+            <div class="mx-auto grid max-w-[1180px] grid-cols-1 gap-10 px-6 py-8 lg:grid-cols-[240px_minmax(0,1fr)]">
+              <${SideNav} nav=${nav} active=${active} setActive=${go} />
+              <main class="min-w-0">
+                <${Content} components=${components} />
+                <footer class="mt-16 border-t border-[var(--border-soft)] pt-6 text-xs text-[var(--muted)]">
+                  Rendered in-browser from MDX · @mdx-js/mdx + React 19 · diagrams by beautiful-mermaid · code by Shiki (ts/tsx/bash/json/swift/diff) · diffs by @pierre/diffs · served locally by Bun
+                </footer>
+              </main>
+            </div>
+          <//>`;
+      };
+
+      // The MDX source is the .mdx named in the URL's ?file= param, fetched from
+      // the Bun server's /mdx route (sandboxed to the repo). This replaces the
+      // old inline <script type="text/mdx"> block — the shell is now reusable.
+      const file = new URLSearchParams(location.search).get("file");
+
+      async function load() {
+        try {
+          if (!file) throw new Error("No ?file= parameter. Launch via scripts/view.sh <plan.mdx>.");
+          // Cache-bust so an edited file is never served from the bfcache/HTTP cache.
+          const res = await fetch("/mdx?path=" + encodeURIComponent(file) + "&t=" + Date.now());
+          if (!res.ok) throw new Error("Could not load " + file + " (" + res.status + " " + res.statusText + ")");
+          const src = await res.text();
+          const { default: Content } = await evaluate(src, { ...runtime, remarkPlugins: [remarkGfm], baseUrl: location.href });
+          // Re-rendering with the same <App> reconciles in place: nav/scroll state
+          // is preserved, only the MDX body subtree remounts with fresh content.
+          root.render(html`<${App} Content=${Content} />`);
+        } catch (err) {
+          root.render(html`
+            <div class="mx-auto max-w-3xl px-6 py-16">
+              <h1 class="text-lg font-semibold text-rose-400">MDX failed to render</h1>
+              <pre class="mt-4 overflow-auto rounded-lg bg-[var(--panel)] p-4 text-xs text-rose-300">${String((err && err.stack) || err)}</pre>
+            </div>`);
+          console.error(err);
+        }
+      }
+
+      await load();
+
+      // Live reload: the Bun server's /watch route streams a `change` event each
+      // time this .mdx is rewritten on disk. Re-run load() to render the edits
+      // without a manual refresh. EventSource auto-reconnects if the server cycles.
+      if (file && "EventSource" in window) {
+        const es = new EventSource("/watch?path=" + encodeURIComponent(file));
+        es.addEventListener("change", () => { load(); });
+      }
+    </script>
+  </body>
+</html>

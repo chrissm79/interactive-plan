@@ -1,0 +1,67 @@
+{/* ====== AUTHOR YOUR REPORT MDX BELOW ====== */}
+{/* This file is PURE MDX. The shell (references/shell-report.html), served by the */}
+{/* Bun server, fetches it via ?file= (with &template=report) and renders it. */}
+{/* Compose ONLY from the components in references/components.md — no raw HTML. */}
+{/* Comments use the curly-brace-slash-star form (like these), NOT HTML comments. */}
+{/* The sidebar NAV is auto-derived from Meta / CandidateCard / TopRecommendation; */}
+{/* there is no NAV array to maintain. See SKILL.md for the footguns. */}
+
+# Architecture review — example
+
+<Meta repo="apps/example" date="January 1, 2026" note="Generic skeleton — replace with the real review." />
+
+A short framing paragraph: how many opportunities you found, how they are
+ordered (by recommendation strength), and the lens you applied.
+
+<Legend />
+
+<CandidateCard
+  id="candidate-1"
+  n="1"
+  title="Collapse the two-step pipeline into one deep module"
+  strength="strong"
+  tag="in-process"
+  files={[
+    "apps/example/lib/step-one.ts",
+    "apps/example/lib/step-two.ts",
+  ]}
+  problem="Following one path means bouncing between two shallow modules; the real bugs hide in how they call each other, not inside either one."
+  solution="One module owns both steps behind a single interface. Callers depend on the interface, not the steps."
+  wins={[
+    "locality: the path lives in one module",
+    "leverage: one interface, every call site",
+    "delete the shallow wrappers",
+  ]}
+>
+  <BeforeAfter>
+    <DiagramCard title="Before — shallow chain, leaks across seams">
+      <Mermaid chart={`flowchart TD
+        A["caller"] --> S1["step-one.ts"]
+        A --> S2["step-two.ts"]
+        S1 --> S2
+        linkStyle 0,1,2 stroke:#fb7185,stroke-width:1.5px`} />
+    </DiagramCard>
+    <DiagramCard title="After — one deep module">
+      <Mermaid chart={`flowchart TD
+        A["caller"] --> D["Pipeline"]
+        D --> R["result"]`} />
+    </DiagramCard>
+  </BeforeAfter>
+
+The deepened interface — two steps collapse behind one method:
+
+```ts
+// lib/pipeline.ts
+export interface Pipeline {
+  /** step one then step two, in one call. */
+  run(input: Input): Promise<Output>;
+}
+```
+
+</CandidateCard>
+
+<TopRecommendation target="candidate-1" title="Collapse the two-step pipeline">
+  Strongest deletion test of the set: folding the modules together concentrates
+  complexity instead of moving it, and it sits on the hottest path. Start here.
+</TopRecommendation>
+{/* ====== END MDX ====== */}

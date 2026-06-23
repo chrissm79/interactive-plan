@@ -1,0 +1,12 @@
+# macOS
+.DS_Store
+
+# Editor / OS cruft
+*.swp
+Thumbs.db
+
+# Node / Bun (none committed, but guard against accidents)
+node_modules/
+
+# Local server log written by view.sh
+*interactive-plan-server.log
