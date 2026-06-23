@@ -85,45 +85,52 @@ The full vocabulary (every prop, every example) is in
    tab title auto-syncs to your plan's title (the first `<h1>` — the
    `PlanHeader`/report `title`).
 
-4. **View it via the server.** One command starts the server if needed (reusing a
-   running one) and opens the browser:
+4. **Start the server WITHOUT opening a window.** Use `--no-open` so you can
+   validate the plan headlessly — opening a visible browser **steals the user's
+   focus** and ejects them from whatever they're doing, and at this point the plan
+   isn't ready for them to review anyway. `--no-open` prints just the URL on
+   stdout (info goes to stderr):
    ```bash
-   ~/.agents/skills/interactive-plan/scripts/view.sh "$OUT"          # plan
-   ~/.agents/skills/interactive-plan/scripts/view.sh "$OUT" report   # review
+   URL="$(~/.agents/skills/interactive-plan/scripts/view.sh "$OUT" --no-open)"          # plan
+   URL="$(~/.agents/skills/interactive-plan/scripts/view.sh "$OUT" report --no-open)"   # review
    ```
-   It prints the URL (`http://localhost:4178/?file=<abs>` [`&template=report`]).
-   Stop the server with `scripts/view.sh --stop` when done.
-   The open page **auto-reloads** when you rewrite the `.mdx` (the server watches
-   the file and the shell re-renders over SSE) — no manual refresh needed while
-   iterating.
+   The URL is `http://localhost:4178/?file=<abs>` [`&template=report`]. The page
+   **auto-reloads** when you rewrite the `.mdx` (SSE), so re-render is free while
+   you iterate. Stop the server with `scripts/view.sh --stop` when done.
 
-5. **Verify in a browser (headless chrome-devtools).** Open the **localhost URL**
-   that `view.sh` prints (not a `file://` path — the shell must be served so its
-   `/mdx` fetch works).
-   - `new_page` the `http://localhost:4178/?file=…` URL.
-   - `list_console_messages` (error/warn): there should be **only** the Tailwind
-     CDN production warning. Any other error means the MDX failed to compile — it
-     names a line/char; fix the footgun (see below) and reload. A fetch/404 error
-     means the path is outside the server's sandbox root (see Hard rules).
-   - `take_screenshot` (fullPage) and **read it back**. Check for: header renders,
-     diagrams non-empty (no "diagram error"), code blocks colored (not plain),
-     no horizontal overflow, no raw `<Component …` text leaking, sidebar matches
-     your sections. Plan Tasks are collapsed by default — expand one to confirm
-     inner code/diagrams render. Report CandidateCards are open by default.
-   - In a headless session there's no human to click, and a naive text-match
-     click can hit the wrong element. Expand a collapsed Task via `evaluate_script`
-     running `document.getElementById('<task-id>').querySelector('header').click()`
-     — the clickable toggle is the Task's `<header>`, not the `<article>`. (Same
-     pattern for any collapsible card.)
-   - A `fullPage` screenshot still has Tasks collapsed, so it contains **no code
-     blocks** — do not misread that as "Shiki failed." To confirm syntax
-     highlighting, expand a task and take a *viewport* screenshot, or assert via
-     `evaluate_script` that `document.querySelector('pre code span[style*="color"]')`
-     is non-null.
-   - Iterate until clean.
+5. **Validate headlessly — never steal the user's focus.** Review the rendered
+   page through a headless mechanism, in this preference order:
 
-6. **Report the path + URL.** Tell the user the absolute path to the `.mdx` and
-   the localhost URL `view.sh` opened.
+   1. **The `agent-browser` skill, if available** — use it to load the **localhost
+      URL** (not a `file://` path — the shell must be served so its `/mdx` fetch
+      works), capture a screenshot, and check the console. It runs headless, so no
+      window pops up.
+   2. **`scripts/shoot.sh` (the built-in fallback)** — a zero-dependency headless
+      screenshotter (Bun + a Chrome/Chromium binary, its own private profile, no
+      focus steal). It prints a PNG path and reports console errors on stderr:
+      ```bash
+      ~/.agents/skills/interactive-plan/scripts/shoot.sh "$OUT"            # -> PNG path
+      ~/.agents/skills/interactive-plan/scripts/shoot.sh "$OUT" --expand   # open every Task first (see code blocks)
+      ~/.agents/skills/interactive-plan/scripts/shoot.sh "$OUT" report     # review shell
+      ```
+      Then **Read the PNG**. A non-zero exit + stderr lines means the MDX failed to
+      compile (the message names a line/char — fix the footgun below and re-shoot).
+      Use `--expand` to confirm code/diagrams inside Tasks render (collapsed Tasks
+      contain no code blocks — don't misread that as "Shiki failed").
+   3. **Only if neither is available**, fall back to a visible browser tool (e.g.
+      a chrome-devtools MCP) — but know it **will** open a window and steal focus.
+      Prefer to skip the visual pass and just report the URL for the user to open
+      themselves over yanking them out of their flow.
+
+   Check for: header renders, diagrams non-empty (no "diagram error"), code blocks
+   colored, no horizontal overflow, no raw `<Component …` text leaking, sidebar
+   matches your sections. Iterate until clean.
+
+6. **Hand off the URL — don't auto-open it.** Tell the user the absolute `.mdx`
+   path and the localhost URL, and let **them** open it when they're ready (the
+   link is clickable, or they can run `scripts/view.sh "$OUT"` to open it). Don't
+   pop the browser open for them as part of finishing — that interrupts whatever
+   they're in the middle of.
 
 ## Asking the reader questions (use sparingly)
 
@@ -225,7 +232,13 @@ The loop:
 - **`scripts/serve.ts`** — the Bun server (shell at `/`, sandboxed `.mdx` at `/mdx`,
   `/watch` live-reload SSE, `/answers` GET+POST for the `<Questions>` sidecar,
   `/health`). **`scripts/serve.test.ts`** — sandbox unit tests (`bun test`).
-- **`scripts/view.sh`** — ensure-server-then-open launcher (`view.sh <file.mdx>
-  [report]`, `view.sh --stop`).
+- **`scripts/view.sh`** — ensure-server launcher (`view.sh <file.mdx> [report]`
+  opens the browser; **`--no-open`** prints just the URL and opens nothing — use
+  this for headless validation; `view.sh --stop`).
+- **`scripts/shoot.sh` / `scripts/shoot.ts`** — headless full-page screenshot for
+  the agent's own review: ensures the server (no window), drives a private
+  headless Chrome over CDP, writes a PNG, and reports console errors on stderr.
+  `shoot.sh <file.mdx> [out.png] [report] [--expand]`. The zero-dep fallback when
+  the `agent-browser` skill isn't available.
 - **`scripts/await-answers.sh`** — block (poll every 10s) until the reader submits
   a `<Questions>` form, then print the `<plan>.answers.json` sidecar.

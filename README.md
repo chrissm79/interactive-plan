@@ -55,6 +55,28 @@ scripts/view.sh --stop            # stop the local server
 server. The server sandboxes file reads to `.mdx` files under its root (defaults
 to `$HOME`; set `PLAN_ROOT=<dir>` for a tighter boundary).
 
+## Headless review (no focus steal)
+
+When an agent authors a plan it should validate it **without** popping a visible
+browser window — opening one steals the user's focus, and the plan isn't ready
+for them to look at yet. Two headless paths:
+
+```bash
+# Ensure the server + get the URL, but DON'T open a window:
+URL="$(scripts/view.sh "$OUT" --no-open)"
+
+# Capture a full-page screenshot headlessly (private Chrome, own profile):
+scripts/shoot.sh "$OUT"            # prints a PNG path; console errors -> stderr
+scripts/shoot.sh "$OUT" --expand   # expand every Task first (to see code blocks)
+```
+
+`shoot.sh` drives a private headless Chrome over the DevTools Protocol — it never
+touches your real browser or steals focus, and a non-zero exit means the MDX
+failed to compile (the message names the line). It needs a Chrome/Chromium binary
+(set `CHROME_PATH` to override the lookup). If an `agent-browser` skill is
+available, prefer that; `shoot.sh` is the zero-dependency fallback. Either way,
+hand the URL to the human and let *them* open it when ready.
+
 ## Asking the reader questions
 
 When a decision genuinely shapes the plan, add a `<Questions>` block. The reader
@@ -80,7 +102,8 @@ references/
 scripts/
   serve.ts                    # Bun server (shell, sandboxed /mdx, /watch SSE, /answers)
   serve.test.ts               # sandbox unit tests (bun test)
-  view.sh                     # ensure-server-then-open launcher
+  view.sh                     # ensure-server launcher (--no-open to skip the window)
+  shoot.sh / shoot.ts         # headless full-page screenshot (no focus steal)
   await-answers.sh            # poll for a submitted <Questions> form
 ```
 
